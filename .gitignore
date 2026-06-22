@@ -1,0 +1,17 @@
+/knowledge_base
+
+# Python
+backend/.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+
+# Node / frontend
+frontend/node_modules/
+frontend/dist/
+
+# Dataset (regenerate with gen_dataset.py)
+data/*.csv
+
+# Env
+.env

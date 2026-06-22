@@ -1,0 +1,133 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1100 720" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif">
+  <defs>
+    <marker id="ar-blue" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#2f6fb3"/>
+    </marker>
+    <marker id="ar-orange" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#d97b29"/>
+    </marker>
+    <marker id="ar-gray" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#5a6b85"/>
+    </marker>
+  </defs>
+
+  <style>
+    .container { rx:12; }
+    .box { fill:#ffffff; stroke-width:1.6; rx:8; }
+    .ctitle { font-size:14px; font-weight:700; }
+    .label { font-size:13px; font-weight:600; fill:#1a2740; text-anchor:middle; }
+    .sub   { font-size:10.5px; fill:#5a6b85; text-anchor:middle; }
+    .edge  { fill:none; stroke-width:2; }
+    .elabel{ font-size:11px; font-weight:600; }
+    .blue { stroke:#2f6fb3; } .orange { stroke:#d97b29; } .gray { stroke:#5a6b85; }
+    .tblue { fill:#2f6fb3; } .torange { fill:#b5651d; } .tgray { fill:#5a6b85; }
+  </style>
+
+  <!-- ===================== EDGES (drawn first, under boxes) ===================== -->
+  <!-- read path: GET /suggest -->
+  <path class="edge blue" d="M246,113 L172,236" marker-end="url(#ar-blue)"/>
+  <text class="elabel tblue" x="150" y="180" text-anchor="end">GET /suggest</text>
+
+  <!-- trending response: GET /trending (up to UI) -->
+  <path class="edge gray" d="M440,236 L408,113" marker-end="url(#ar-gray)"/>
+  <text class="elabel tgray" x="300" y="180">GET /trending</text>
+
+  <!-- write path: POST /search -->
+  <path class="edge orange" d="M536,113 L734,236" marker-end="url(#ar-orange)"/>
+  <text class="elabel torange" x="556" y="180">POST /search</text>
+
+  <!-- SuggestionService -> ring -->
+  <path class="edge blue" d="M166,302 L168,346" marker-end="url(#ar-blue)"/>
+  <!-- ring -> redis bus (routes to all nodes) -->
+  <path class="edge blue" d="M170,380 L170,430 M141,430 L506,430" />
+  <path class="edge blue" d="M141,430 L141,440" marker-end="url(#ar-blue)"/>
+  <path class="edge blue" d="M326,430 L326,440" marker-end="url(#ar-blue)"/>
+  <path class="edge blue" d="M506,430 L506,440" marker-end="url(#ar-blue)"/>
+  <text class="elabel tblue" x="285" y="399" text-anchor="middle">read-through · top-N per prefix</text>
+
+  <!-- cache miss -> recompute from Postgres -->
+  <path class="edge gray" d="M300,521 L300,610" marker-end="url(#ar-gray)"/>
+  <text class="elabel tgray" x="310" y="568" text-anchor="start">cache miss → read Postgres</text>
+
+  <!-- BatchWriter -> redis-0 : append WAL (dashed) -->
+  <path class="edge orange" stroke-dasharray="6 4" d="M700,302 L700,335 L140,335 L140,440" marker-end="url(#ar-orange)"/>
+  <text class="elabel torange" x="372" y="328" text-anchor="middle">append WAL</text>
+
+  <!-- BatchWriter -> Postgres : bulk upsert (batched) -->
+  <path class="edge orange" d="M800,302 L800,585 L560,585 L560,610" marker-end="url(#ar-orange)"/>
+  <text class="elabel torange" x="806" y="450" text-anchor="start">bulk upsert</text>
+  <text class="elabel torange" x="806" y="465" text-anchor="start">(batched)</text>
+
+  <!-- TrendingEngine -> Postgres : fallback read (dashed) -->
+  <path class="edge gray" stroke-dasharray="6 4" d="M500,302 L500,343 L640,343 L640,594 L612,594 L612,610" marker-end="url(#ar-gray)"/>
+  <text class="elabel tgray" x="648" y="470" text-anchor="start">fallback read</text>
+
+  <!-- Ingestion loader -> Postgres : COPY load -->
+  <path class="edge gray" d="M990,505 L990,646 L652,646" marker-end="url(#ar-gray)"/>
+  <text class="elabel tgray" x="830" y="639" text-anchor="middle">COPY load</text>
+
+  <!-- ===================== FRONTEND ===================== -->
+  <rect class="container" x="40" y="24" width="600" height="104" fill="#eef4fb" stroke="#b9cce4"/>
+  <text class="ctitle" x="56" y="46" fill="#14315c">React (Vite)</text>
+  <rect class="box" x="56"  y="64" width="120" height="48" stroke="#7fa8d4"/>
+  <text class="label" x="116" y="93">SearchBox</text>
+  <rect class="box" x="186" y="64" width="120" height="48" stroke="#7fa8d4"/>
+  <text class="label" x="246" y="93">Dropdown</text>
+  <rect class="box" x="346" y="64" width="120" height="48" stroke="#7fa8d4"/>
+  <text class="label" x="406" y="93">Trending</text>
+  <rect class="box" x="476" y="64" width="120" height="48" stroke="#7fa8d4"/>
+  <text class="label" x="536" y="93">Results</text>
+
+  <!-- ===================== FASTAPI ===================== -->
+  <rect class="container" x="40" y="200" width="840" height="122" fill="#eaf5ee" stroke="#a9d2ba"/>
+  <text class="ctitle" x="56" y="222" fill="#1f6b3f">FastAPI backend</text>
+  <rect class="box" x="56"  y="238" width="220" height="64" stroke="#3a9d63"/>
+  <text class="label" x="166" y="266">SuggestionService</text>
+  <text class="sub"   x="166" y="285">read-through · basic / recency</text>
+  <rect class="box" x="372" y="238" width="170" height="64" stroke="#3a9d63"/>
+  <text class="label" x="457" y="266">TrendingEngine</text>
+  <text class="sub"   x="457" y="285">sliding-window recency</text>
+  <rect class="box" x="676" y="238" width="180" height="64" stroke="#3a9d63"/>
+  <text class="label" x="766" y="266">BatchWriter</text>
+  <text class="sub"   x="766" y="285">aggregate · WAL · flush</text>
+
+  <!-- ring -->
+  <rect x="44" y="348" width="252" height="32" rx="16" fill="#ffffff" stroke="#2f6fb3" stroke-dasharray="5 3"/>
+  <text x="170" y="368" class="label" fill="#2f6fb3" font-size="11px">consistent-hash ring · prefix → node</text>
+
+  <!-- ===================== REDIS ===================== -->
+  <rect class="container" x="40" y="404" width="580" height="117" fill="#fdeee0" stroke="#eebd8e"/>
+  <text class="ctitle" x="56" y="426" fill="#b5651d">Redis cache nodes  (3 independent nodes on the ring)</text>
+  <rect class="box" x="56"  y="442" width="170" height="62" stroke="#d97b29"/>
+  <text class="label" x="141" y="469">redis-0</text>
+  <text class="sub"   x="141" y="488" fill="#b5651d">Cache + WAL list</text>
+  <rect class="box" x="246" y="442" width="160" height="62" stroke="#d97b29"/>
+  <text class="label" x="326" y="469">redis-1</text>
+  <text class="sub"   x="326" y="488" fill="#b5651d">Cache</text>
+  <rect class="box" x="426" y="442" width="160" height="62" stroke="#d97b29"/>
+  <text class="label" x="506" y="469">redis-2</text>
+  <text class="sub"   x="506" y="488" fill="#b5651d">Cache</text>
+
+  <!-- ===================== INGESTION LOADER ===================== -->
+  <rect class="box" x="900" y="442" width="180" height="62" stroke="#b9cce4"/>
+  <text class="label" x="990" y="469">Ingestion Loader</text>
+  <text class="sub"   x="990" y="488">gen + COPY</text>
+
+  <!-- ===================== POSTGRES ===================== -->
+  <rect x="230" y="610" width="420" height="64" rx="8" fill="#14315c"/>
+  <text x="440" y="638" text-anchor="middle" font-size="14px" font-weight="700" fill="#ffffff">Postgres</text>
+  <text x="440" y="657" text-anchor="middle" font-size="11px" fill="#cdd9ec">authoritative  query → count  store</text>
+
+  <!-- ===================== LEGEND ===================== -->
+  <g transform="translate(688,612)">
+    <rect x="0" y="0" width="392" height="62" rx="8" fill="#f6f8fc" stroke="#d8e1ef"/>
+    <line x1="14" y1="18" x2="44" y2="18" class="edge blue"/>
+    <text x="52" y="22" font-size="11px" fill="#33425c">read / suggest path</text>
+    <line x1="200" y1="18" x2="230" y2="18" class="edge orange"/>
+    <text x="238" y="22" font-size="11px" fill="#33425c">write path (search)</text>
+    <line x1="14" y1="42" x2="44" y2="42" class="edge gray"/>
+    <text x="52" y="46" font-size="11px" fill="#33425c">background / fallback</text>
+    <line x1="200" y1="42" x2="230" y2="42" class="edge gray" stroke-dasharray="6 4"/>
+    <text x="238" y="46" font-size="11px" fill="#33425c">async (WAL / fallback)</text>
+  </g>
+</svg>

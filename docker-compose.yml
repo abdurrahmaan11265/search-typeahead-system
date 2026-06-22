@@ -1,0 +1,103 @@
+# Full stack for the Search Typeahead System. `docker compose up -d` brings up:
+# - 1 Postgres   = authoritative primary store (query -> count).
+# - 3 Redis nodes = logical cache nodes; the app routes prefixes across them
+#   with a consistent-hash ring (the nodes themselves are independent, plain Redis).
+# - backend      = FastAPI app; seeds 150k rows on first start, then serves the API.
+# - frontend     = React SPA built and served by nginx, proxying the API to backend.
+#
+# Once healthy, open the app at  http://localhost:8080
+#
+# Host ports are deliberately non-default (5433, 6390-6392) to avoid clashing with
+# any Postgres/Redis you may already run locally.
+services:
+  postgres:
+    image: postgres:15-alpine
+    container_name: typeahead_postgres
+    environment:
+      POSTGRES_USER: typeahead
+      POSTGRES_PASSWORD: typeahead
+      POSTGRES_DB: typeahead
+    ports:
+      - "5433:5432"
+    volumes:
+      - typeahead_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U typeahead -d typeahead"]
+      interval: 3s
+      timeout: 3s
+      retries: 10
+
+  redis-0:
+    image: redis:7-alpine
+    container_name: typeahead_redis_0
+    ports:
+      - "6390:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 3s
+      timeout: 3s
+      retries: 10
+
+  redis-1:
+    image: redis:7-alpine
+    container_name: typeahead_redis_1
+    ports:
+      - "6391:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 3s
+      timeout: 3s
+      retries: 10
+
+  redis-2:
+    image: redis:7-alpine
+    container_name: typeahead_redis_2
+    ports:
+      - "6392:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 3s
+      timeout: 3s
+      retries: 10
+
+  backend:
+    build: ./backend
+    container_name: typeahead_backend
+    environment:
+      # Point the app at the compose-network service names (in-container ports).
+      TYPEAHEAD_PG_DSN: postgresql://typeahead:typeahead@postgres:5432/typeahead
+      TYPEAHEAD_REDIS_NODES: redis://redis-0:6379,redis://redis-1:6379,redis://redis-2:6379
+      TYPEAHEAD_SEED_ROWS: "150000"
+      TYPEAHEAD_SEED_CSV: /data/queries.csv
+    volumes:
+      - typeahead_data:/data        # persists the generated dataset across restarts
+    ports:
+      - "8099:8099"                 # exposed so /metrics, /cache/ring & benchmark.py work from the host
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis-0:
+        condition: service_healthy
+      redis-1:
+        condition: service_healthy
+      redis-2:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "python -c \"import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://localhost:8099/health').status==200 else 1)\""]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+      start_period: 15s
+
+  frontend:
+    build: ./frontend
+    container_name: typeahead_frontend
+    ports:
+      - "8080:80"                   # <-- open http://localhost:8080
+    depends_on:
+      backend:
+        condition: service_healthy
+
+volumes:
+  typeahead_pgdata:
+  typeahead_data:

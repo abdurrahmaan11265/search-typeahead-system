@@ -1,0 +1,270 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Search Typeahead System — Project Report</title>
+<style>
+  @page { size: A4; margin: 18mm 16mm; }
+  * { box-sizing: border-box; }
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif;
+    color: #1a1a1a; line-height: 1.5; font-size: 11.5px; margin: 0;
+  }
+  h1 { font-size: 26px; margin: 0 0 4px; color: #14315c; }
+  h2 { font-size: 17px; color: #14315c; border-bottom: 2px solid #d8e1ef; padding-bottom: 4px;
+       margin: 26px 0 10px; page-break-after: avoid; }
+  h3 { font-size: 13.5px; color: #1f3a63; margin: 16px 0 6px; page-break-after: avoid; }
+  p, li { font-size: 11.5px; }
+  code { font-family: "SF Mono", Menlo, Consolas, monospace; background: #f1f3f7;
+         padding: 1px 4px; border-radius: 3px; font-size: 10.5px; }
+  pre { background: #0f1b2d; color: #d6e2f0; padding: 12px 14px; border-radius: 6px;
+        font-family: "SF Mono", Menlo, Consolas, monospace; font-size: 9px; line-height: 1.35;
+        overflow-x: auto; white-space: pre; page-break-inside: avoid; }
+  table { border-collapse: collapse; width: 100%; margin: 8px 0; font-size: 10.5px; }
+  th, td { border: 1px solid #cdd6e4; padding: 5px 8px; text-align: left; vertical-align: top; }
+  th { background: #eef2f8; color: #14315c; }
+  .lead { color: #444; font-size: 12px; margin: 6px 0 0; }
+  .meta { color: #666; font-size: 11px; margin: 2px 0; }
+  .tag { display: inline-block; background: #14315c; color: #fff; font-size: 9.5px;
+         padding: 2px 8px; border-radius: 10px; margin-right: 6px; }
+  .section { page-break-inside: auto; }
+  .pagebreak { page-break-before: always; }
+  figure { margin: 12px 0; page-break-inside: avoid; }
+  figure img { width: 100%; border: 1px solid #cdd6e4; border-radius: 6px; }
+  figcaption { font-size: 10px; color: #666; margin-top: 4px; text-align: center; }
+  .grid2 { display: flex; gap: 12px; }
+  .grid2 figure { flex: 1; }
+  ul { margin: 6px 0; padding-left: 20px; }
+  .hr { height: 1px; background: #d8e1ef; margin: 22px 0; border: 0; }
+  .kpi { font-weight: 700; color: #0b6b3a; }
+</style>
+</head>
+<body>
+
+<header>
+  <h1>Search Typeahead System</h1>
+  <p class="lead">A Google-style low-latency prefix-suggestion service with a distributed cache,
+     recency-aware trending, and batched writes.</p>
+  <p class="meta"><b>Project Report</b> · Scaler HLD Assignment</p>
+  <p class="meta">
+    <span class="tag">FastAPI</span><span class="tag">Postgres</span>
+    <span class="tag">Redis ×3 + consistent hashing</span><span class="tag">React</span>
+    <span class="tag">Dockerized</span>
+  </p>
+  <p class="meta">Stack runs with a single command — <code>docker compose up -d --build</code> —
+     which auto-seeds 150k rows and serves the app at <code>http://localhost:8080</code>.</p>
+</header>
+
+<!-- ============================ 1. ARCHITECTURE ============================ -->
+<section class="section">
+  <h2>1. Architecture</h2>
+  <p>Five cooperating components sit behind a FastAPI app. The <b>suggestion service</b> is the
+     low-latency hot path (read-through distributed cache); the <b>batch writer</b> is the only
+     write path; the <b>trending engine</b> re-ranks at read time; <b>Postgres</b> is the single
+     source of truth and the <b>cache</b> is purely derived state.</p>
+
+  <figure>
+    <img src="images/architecture.svg" alt="Architecture diagram">
+    <figcaption>End-to-end data flow: read-through suggestion cache routed by a consistent-hash
+      ring over 3 Redis nodes, recency-aware trending, and a WAL-backed batch writer that bulk-upserts
+      to the authoritative Postgres store.</figcaption>
+  </figure>
+
+  <table>
+    <tr><th>Component</th><th>File</th><th>Role</th></tr>
+    <tr><td>Primary store</td><td><code>db/repository.py</code>, <code>db/schema.sql</code></td>
+        <td>Authoritative <code>query→count</code>. Prefix top-k via <code>LIKE 'p%'</code> on a <code>text_pattern_ops</code> index.</td></tr>
+    <tr><td>Consistent-hash ring</td><td><code>core/consistent_hash.py</code></td>
+        <td>Maps a prefix → owning cache node. 150 virtual nodes per physical node.</td></tr>
+    <tr><td>Distributed cache</td><td><code>core/cache.py</code></td>
+        <td>Per-node Redis clients; read-through <code>prefix → top-N</code> cache.</td></tr>
+    <tr><td>Suggestion service</td><td><code>core/suggestions.py</code></td>
+        <td>Read-through cache + basic/recency ranking. The low-latency hot path.</td></tr>
+    <tr><td>Trending engine</td><td><code>core/trending.py</code></td>
+        <td>Sliding-window, time-decayed recency scoring.</td></tr>
+    <tr><td>Batch writer</td><td><code>core/batch_writer.py</code></td>
+        <td>Buffers + aggregates submissions; flushes in bulk; Redis WAL for recovery.</td></tr>
+    <tr><td>Metrics</td><td><code>core/metrics.py</code></td>
+        <td>Cache hit/miss, DB read/write counts, latency percentiles.</td></tr>
+  </table>
+</section>
+
+<!-- ============================ 2. DATASET ============================ -->
+<section class="section">
+  <h2>2. Dataset — source &amp; loading</h2>
+  <p>The system uses a dataset of <code>(query, count)</code> rows (≥100,000 required; we ship
+     <b>150,000</b>). It is synthesized by <code>backend/app/ingest/gen_dataset.py</code> from
+     e-commerce vocabulary (brand + product + modifier combinations, e.g.
+     <code>apple iphone pro wireless</code>), so prefixes share branches like a real typeahead tree.</p>
+  <p>Counts follow a <b>Zipf distribution</b> (a few very popular queries, a long tail), scaled so
+     the most popular query is ~1.2M — matching the spec's example format and making top-N ranking
+     and trending behave realistically. Any CSV with a <code>query,count</code> header also works
+     (e.g. Wikipedia pageviews, a Kaggle e-commerce search-terms set, or aggregated AOL query logs).</p>
+
+  <h3>Loading</h3>
+  <p>The loader streams the CSV via Postgres <code>COPY</code> into a temp staging table, then merges
+     into <code>searches</code> with an idempotent upsert (re-running adds counts).</p>
+<pre>
+# Automatic (Docker): seeded on first start, idempotent (skips if table already populated)
+docker compose up -d --build
+
+# Manual
+python -m app.ingest.gen_dataset --rows 150000 --out ../data/queries.csv
+python -m app.ingest.load_dataset --csv ../data/queries.csv
+</pre>
+  <p>Schema (left-anchored prefix lookups are index-backed via <code>text_pattern_ops</code>):</p>
+<pre>
+CREATE TABLE IF NOT EXISTS searches (
+    query TEXT PRIMARY KEY,
+    count BIGINT NOT NULL DEFAULT 0
+);
+CREATE INDEX idx_searches_query_prefix ON searches (query text_pattern_ops);
+CREATE INDEX idx_searches_count_desc   ON searches (count DESC);
+</pre>
+</section>
+
+<!-- ============================ 3. API ============================ -->
+<section class="section pagebreak">
+  <h2>3. API documentation</h2>
+  <table>
+    <tr><th>Method &amp; Path</th><th>Purpose</th><th>Notes / Response</th></tr>
+    <tr><td><code>GET /suggest?q=&lt;prefix&gt;&amp;ranking=basic|recency</code></td>
+        <td>Top-10 prefix suggestions</td>
+        <td>Read-through distributed cache. <code>basic</code> = by all-time count; <code>recency</code> = recency-aware re-rank. Empty <code>q</code> returns trending. Returns the responsible node + cache hit/miss.</td></tr>
+    <tr><td><code>POST /search</code> <code>{"query":"..."}</code></td>
+        <td>Submit a search</td>
+        <td>Returns <code>{"message":"Searched"}</code>; enqueues a batched count update + a trending event.</td></tr>
+    <tr><td><code>GET /cache/debug?prefix=&lt;p&gt;</code></td>
+        <td>Cache routing debug</td>
+        <td>Returns the responsible node (consistent hashing) and hit/miss for the prefix.</td></tr>
+    <tr><td><code>GET /cache/ring</code></td>
+        <td>Ring diagnostics</td>
+        <td>Key distribution across nodes + live node health.</td></tr>
+    <tr><td><code>GET /trending</code></td>
+        <td>Current trending searches</td>
+        <td>Recency-aware; falls back to all-time popular when idle.</td></tr>
+    <tr><td><code>GET /metrics</code></td>
+        <td>Performance counters</td>
+        <td>Cache hit rate, DB read/write counts, write-reduction, suggest p50/p95/p99.</td></tr>
+    <tr><td><code>GET /health</code></td><td>Liveness</td><td><code>{"status":"ok"}</code></td></tr>
+  </table>
+  <p>Interactive OpenAPI docs are served at <code>/docs</code>.</p>
+  <h3>Example</h3>
+<pre>
+curl "http://127.0.0.1:8099/suggest?q=iph"                     # first call: cache miss
+curl "http://127.0.0.1:8099/suggest?q=iph"                     # second: cache hit
+curl "http://127.0.0.1:8099/suggest?q=iphone&ranking=recency"
+curl -X POST :8099/search -H 'Content-Type: application/json' -d '{"query":"iphone pro max"}'
+curl "http://127.0.0.1:8099/cache/debug?prefix=iph"
+</pre>
+</section>
+
+<!-- ============================ 4. DESIGN CHOICES ============================ -->
+<section class="section">
+  <h2>4. Design choices &amp; trade-offs</h2>
+
+  <h3>4.1 Distributed cache + consistent hashing</h3>
+  <p><b>Key = prefix, value = top-N candidate suggestions (JSON).</b> A prefix routes to a single
+     owning node, so reads/writes for the same prefix always hit the same Redis instance.</p>
+  <p><b>Why read-through (lazy population), not cache-aside / write-through / write-behind:</b>
+     the prefix space is enormous (every prefix of every query) but access is heavily skewed
+     (Zipf) — only a small hot set of prefixes is ever typed. Read-through caches a prefix lazily
+     on its first miss, so we store <i>only</i> what is actually requested rather than pre-warming
+     millions of cold prefixes. A miss is cheap (one index-backed <code>LIKE 'p%'</code> query),
+     keeping the cache a disposable, derived layer — which is what makes the failure story work.
+     We deliberately do <b>not</b> write-through on <code>POST /search</code> (that would amplify a
+     Redis write onto every submission and couple the write path to cache latency); instead the
+     batch writer <b>invalidates</b> affected prefixes when counts change on flush, so they
+     re-populate read-through on the next request. Trade-off: the first request for a cold prefix
+     pays the DB-miss latency, but at the measured ~99% hit rate that is rare.</p>
+  <p><b>Why consistent hashing (not <code>hash % N</code>):</b> with modulo hashing, changing the
+     node count remaps almost every key. The ring places each physical node at 150 positions
+     (virtual nodes); a key is owned by the first node clockwise from its hash. Adding/removing a
+     node only moves ~1/N of keys, and virtual nodes keep the distribution even.</p>
+  <p><b>Failure behavior (verified):</b> the cache is <i>derived</i> state. If a node is down, its
+     prefixes simply read as a miss and are recomputed from Postgres — <b>no primary data is ever
+     lost by losing a cache node.</b></p>
+
+  <h3>4.2 Trending searches (recency-aware) — the five required points</h3>
+  <p>A <b>sliding window of fixed-width time buckets</b> (60s buckets, 60-bucket window). Each
+     submission increments the current bucket's counter:
+     <code>score(q) = Σ count(q,bucket) · e^(−λ · age_in_buckets)</code>, λ = 0.05.</p>
+  <ul>
+    <li><b>Tracking recent searches</b> — per-query counters bucketed by minute; only buckets inside the window are retained.</li>
+    <li><b>How recency affects ranking</b> — newer buckets carry exponentially more weight via the decay term, so a burst now outranks the same volume an hour ago.</li>
+    <li><b>Avoiding permanent over-ranking of spikes</b> — a spike's buckets age, decay toward zero, and are pruned once they leave the window; a 5-minute-popular query naturally falls off (unit-tested).</li>
+    <li><b>Cache update/invalidation when rankings change</b> — recency re-ranking is applied <b>at read time</b> over the cached candidate list, so trending freshness costs <i>zero</i> cache churn. The prefix cache is invalidated only when counts actually change (on batch flush).</li>
+    <li><b>Trade-offs (freshness vs latency vs complexity)</b> — bucket width trades freshness for memory/CPU; read-time re-ranking keeps the suggest path fast and the cache stable at the cost of a tiny per-request blend over ≤25 candidates.</li>
+  </ul>
+  <p><b>Basic vs enhanced</b> ship behind the same <code>GET /suggest</code> endpoint:
+     <code>ranking=basic</code> → ordered by all-time count; <code>ranking=recency</code> →
+     <code>blended = count + RECENCY_WEIGHT · recent_score</code>, re-sorted.</p>
+
+  <h3>4.3 Batch writes &amp; failure trade-offs</h3>
+  <p><b>Pipeline:</b> <code>POST /search</code> → append to a Redis WAL list <b>and</b> an in-memory
+     aggregation buffer → flush when the buffer reaches <code>BATCH_SIZE</code> (500) <b>or</b> every
+     <code>FLUSH_INTERVAL</code> (2s) → single bulk <code>INSERT … ON CONFLICT DO UPDATE</code> →
+     invalidate affected prefix caches → trim the persisted entries from the WAL. Repeated queries
+     are aggregated before writing, so N submissions become +N in one statement.</p>
+  <ul>
+    <li>A pure in-memory buffer would lose all unflushed counts on crash.</li>
+    <li>We mitigate with a <b>Redis-backed write-ahead log</b>: every submission is appended to a Redis list <i>before</i> acknowledgement, and the WAL is trimmed only <i>after</i> the bulk upsert commits. On startup the WAL is replayed.</li>
+    <li>A crash therefore loses at most the single in-flight Redis op, not a whole batch.</li>
+    <li><b>Trade-off:</b> this yields <b>at-least-once</b> semantics — a crash mid-flush replays the batch, and since the UPSERT is additive it can slightly over-count. Acceptable for approximate popularity signals; a stricter design would attach per-submission ids and dedupe (durability vs. exactly-once).</li>
+  </ul>
+</section>
+
+<!-- ============================ 5. PERFORMANCE ============================ -->
+<section class="section pagebreak">
+  <h2>5. Performance report</h2>
+  <p>Representative run on a laptop against the 150k-row dataset:
+     <code>python scripts/benchmark.py --suggest-requests 5000 --search-submissions 5000</code>.</p>
+  <table>
+    <tr><th>Metric</th><th>Value</th></tr>
+    <tr><td>Cache hit rate</td><td class="kpi">99.3%</td></tr>
+    <tr><td>Server-side suggest p95</td><td class="kpi">~2 ms</td></tr>
+    <tr><td>DB reads (cache misses only)</td><td>tens, not thousands (160 over the run)</td></tr>
+    <tr><td>Submissions → DB write batches</td><td class="kpi">5000 → 3 (1666× write reduction)</td></tr>
+    <tr><td>Ring key distribution (3k keys / 3 nodes)</td><td>956 / 1000 / 1036</td></tr>
+  </table>
+  <p class="meta">Client-measured latency is higher (~36 ms p50) because it includes local
+     async-client queueing at concurrency 50; the server-side percentile from <code>/metrics</code>
+     is the true suggestion latency.</p>
+
+  <div class="grid2">
+    <figure>
+      <img src="images/benchmark.png" alt="Benchmark report">
+      <figcaption>Performance report — <code>scripts/benchmark.py</code> (99.3% hit rate, 1666× write reduction, server p95 ≈ 2 ms).</figcaption>
+    </figure>
+    <figure>
+      <img src="images/metrics.png" alt="Live metrics">
+      <figcaption>Live <code>/metrics</code> — cache hit rate, write reduction, suggest p50/p95/p99.</figcaption>
+    </figure>
+  </div>
+  <figure>
+    <img src="images/cache-ring.png" alt="Consistent-hash ring distribution">
+    <figcaption><code>/cache/ring</code> — 3,000 keys spread ~evenly across 3 nodes via 150 virtual nodes each, with live node health.</figcaption>
+  </figure>
+</section>
+
+<!-- ============================ APPENDIX: UI ============================ -->
+<section class="section pagebreak">
+  <h2>Appendix — UI screenshots</h2>
+  <figure>
+    <img src="images/ui-typeahead.png" alt="Typeahead suggestions">
+    <figcaption>Typeahead suggestions for prefix <code>iph</code>; badge shows the cache hit, the Redis node consistent hashing routed to, and the active ranking mode.</figcaption>
+  </figure>
+  <div class="grid2">
+    <figure>
+      <img src="images/ui-trending.png" alt="Trending searches">
+      <figcaption>Recency-aware trending searches.</figcaption>
+    </figure>
+    <figure>
+      <img src="images/ui-results.png" alt="Results page">
+      <figcaption>Results page after submitting a search (count updated via batch + trending window).</figcaption>
+    </figure>
+  </div>
+</section>
+
+</body>
+</html>
